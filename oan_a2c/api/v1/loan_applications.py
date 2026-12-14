@@ -457,6 +457,10 @@ def get_full_profile(**kwargs):
 			or doc.loan_officer
 		)
 
+	tenure_months = doc.get("tenure_months")
+	if tenure_months is None and doc.loan_product:
+		tenure_months = frappe.db.get_value("A2C Loan Product", doc.loan_product, "tenure_months")
+
 	data = {
 		"application_id": doc.name,
 		"lead_id": doc.lead_id,
@@ -470,6 +474,7 @@ def get_full_profile(**kwargs):
 		"loan_product": doc.loan_product,
 		"loan_product_name": doc.loan_product_name,
 		"loan_amount": flt(doc.loan_amount),
+		"tenure_months": cint(tenure_months) if tenure_months is not None else None,
 		"loan_reason": doc.loan_reason,
 		"status": status_info["status"],
 		"stage_id": status_info["stage_id"],
@@ -734,6 +739,7 @@ def get_all_loans(**kwargs):
 		"first_name",
 		"last_name",
 		"loan_amount",
+		"tenure_months",
 		"loan_type",
 		"loan_product",
 		"loan_product_name",
@@ -764,9 +770,28 @@ def get_all_loans(**kwargs):
 
 	build_status_payloads(records)
 	_batch_resolve_loan_types(records)
+	missing_tenure_products = {
+		r["loan_product"] for r in records if r.get("tenure_months") is None and r.get("loan_product")
+	}
+	prod_tenure_map = (
+		{
+			p.name: p.tenure_months
+			for p in frappe.get_all(
+				"A2C Loan Product",
+				filters={"name": ["in", list(missing_tenure_products)]},
+				fields=["name", "tenure_months"],
+				ignore_permissions=True,  # bank-scope-exempt: reads product tenure for application display
+			)
+		}
+		if missing_tenure_products
+		else {}
+	)
 	for r in records:
 		r["fayda_id"] = r["id_number"] if r.get("id_type") == "uid" else None
 		r["loan_amount"] = float(r["loan_amount"]) if r.get("loan_amount") else 0.0
+		if r.get("tenure_months") is None and r.get("loan_product"):
+			r["tenure_months"] = prod_tenure_map.get(r["loan_product"])
+		r["tenure_months"] = cint(r["tenure_months"]) if r.get("tenure_months") is not None else None
 		if can_see_step:
 			r["step"] = cint(r.get("step"))
 		r["creation"] = to_tz_aware_iso(r["creation"])
@@ -1075,7 +1100,12 @@ def create_loan_application(**kwargs):
 	loan_app.requested_amount = flt(credit_info.loan_amount)
 	loan_app.loan_reason = credit_info.purpose_message
 	loan_app.loan_product = loan_product
-	loan_app.loan_product_name = frappe.db.get_value("A2C Loan Product", loan_product, "product_name")
+	product_meta = frappe.db.get_value(
+		"A2C Loan Product", loan_product, ["product_name", "tenure_months"], as_dict=True
+	)
+	loan_app.loan_product_name = product_meta.product_name if product_meta else None
+	if product_meta and product_meta.tenure_months is not None:
+		loan_app.tenure_months = cint(product_meta.tenure_months)
 	loan_app.bank = bank
 	loan_app.status = "Active"
 
@@ -1102,6 +1132,7 @@ def create_loan_application(**kwargs):
 				"last_name": loan_app.last_name,
 				"loan_type": loan_app.loan_type,
 				"loan_amount": loan_app.loan_amount,
+				"tenure_months": loan_app.tenure_months,
 				"current_step": loan_app.current_step,
 			},
 		},
