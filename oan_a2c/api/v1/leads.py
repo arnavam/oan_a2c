@@ -33,9 +33,12 @@ from oan_a2c.a2c_marketplace.farmer_identity import (
 )
 from oan_a2c.a2c_marketplace.lead_status import (
 	ACTIVE,
+	ASSIGNED_BANK_AGENT,
+	ASSIGNED_DEVELOPMENT_AGENT,
 	REJECTED,
 	VERIFIED_STATUSES,
 	lead_statuses,
+	terminal_lead_statuses,
 )
 from oan_a2c.a2c_marketplace.lead_workflow import log_lead_status_change
 from oan_a2c.a2c_marketplace.permissions import (
@@ -366,6 +369,7 @@ def get_leads(**kwargs):
 			"status",
 			"assigned_to",
 			"assigned_date",
+			"assignee_name",
 			"farmer_profile",
 			"creation",
 		],
@@ -667,8 +671,14 @@ def add_lead_credit_info(**kwargs):
 	frappe.has_permission("A2C Lead", "read", doc=lead_id, throw=True)
 	frappe.has_permission("A2C Credit Information", "create", throw=True)
 
-	if not frappe.db.exists("A2C Lead", lead_id):
+	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
+	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
+	if lead_status in terminal_lead_statuses():
+		frappe.throw(
+			_("Credit information cannot be added because the lead is already {0}.").format(_(lead_status)),
+			frappe.ValidationError,
+		)
 
 	# The controller checks the one-entry rule, the lead status and the product (its
 	# status, its bank's status and the amount range), and derives the loan type from
@@ -753,8 +763,14 @@ def update_lead_credit_info(**kwargs):
 	frappe.has_permission("A2C Lead", "read", doc=lead_id, throw=True)
 	frappe.has_permission("A2C Credit Information", "write", doc=credit_info_id, throw=True)
 
-	if not frappe.db.exists("A2C Lead", lead_id):
+	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
+	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
+	if lead_status in terminal_lead_statuses():
+		frappe.throw(
+			_("Credit information cannot be edited because the lead is already {0}.").format(_(lead_status)),
+			frappe.ValidationError,
+		)
 	if frappe.db.get_value("A2C Credit Information", credit_info_id, "lead") != lead_id:
 		frappe.throw(
 			_("Credit Information {0} not found for lead {1}").format(credit_info_id, lead_id),
@@ -820,8 +836,14 @@ def update_lead_status(**kwargs):
 	# Enforce permissions before the existence check to prevent pre-auth resource enumeration
 	frappe.has_permission("A2C Lead", "write", doc=lead_id, throw=True)
 
-	if not frappe.db.exists("A2C Lead", lead_id):
+	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
+	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
+	if lead_status in terminal_lead_statuses():
+		frappe.throw(
+			_("Lead status cannot be changed because the lead is already {0}.").format(_(lead_status)),
+			frappe.ValidationError,
+		)
 
 	# The workflow gates this: only a lead not yet on a loan can be rejected, and only by a
 	# helpdesk or platform admin. A move it has no transition for is refused.
@@ -1026,8 +1048,14 @@ def assign_lead(**kwargs):
 	# Enforce write permissions first to prevent pre-auth resource enumeration
 	frappe.has_permission("A2C Lead", "write", doc=lead_id, throw=True)
 
-	if not frappe.db.exists("A2C Lead", lead_id):
+	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
+	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
+	if lead_status in terminal_lead_statuses():
+		frappe.throw(
+			_("Lead cannot be assigned because the lead is already {0}.").format(_(lead_status)),
+			frappe.ValidationError,
+		)
 
 	agent_kind = kwargs.get("agent_kind")
 	if agent_kind:
@@ -1065,6 +1093,8 @@ def _apply_assignment(lead_id: str, assignee_user: str, *, ignore_permissions: b
 	lead_doc = frappe.get_doc("A2C Lead", lead_id)
 	lead_doc.assigned_to = assignee_user
 	lead_doc.assigned_date = now_date
+	# Whoever the lead was held for is no longer waiting.
+	lead_doc.assignee_kind = lead_doc.assignee_ref = lead_doc.assignee_name = None
 	lead_doc.save(ignore_permissions=ignore_permissions)
 	# A verified lead takes the assigned status; the workflow allows the helpdesk roles to
 	# make that move. An Active lead keeps its status until verification moves it on, and a
@@ -1072,21 +1102,26 @@ def _apply_assignment(lead_id: str, assignee_user: str, *, ignore_permissions: b
 	if lead_doc.status in VERIFIED_STATUSES:
 		apply_status_transition(lead_doc, assigned_status_for(assignee_user))
 
-	# Log Audit Event
+	_log_assignment(lead_id, assignee_name)
+	return now_date
+
+
+def _log_assignment(lead_id: str, assignee_name: str) -> None:
 	audit_event = frappe.new_doc("A2C Lead Audit Event")
 	audit_event.lead = lead_id
 	audit_event.event_type = "Assigned"
 	audit_event.event_title = "Assigned to Owner"
 	audit_event.event_description = _("Assigned to {0}").format(assignee_name)
 	audit_event.insert(ignore_permissions=True)
-	return now_date
 
 
 def _hold_for_first_sign_in(lead_id: str, kind: str, agent_id: str, email: str):
-	"""A registry agent with no A2C account yet: keep the hand-over until they first sign in.
+	"""A registry agent with no A2C account yet: keep the hand-over on the lead until they first sign in.
 
-	The lead stays unassigned and shows nothing meanwhile. Only an agent the registry
-	lists for this lead may be held for, so the caller cannot name anyone else.
+	`assigned_to` is a link to a User, so it stays as it was; the lead carries the agent's
+	registry ID (or email) and name, which `apply_pending_assignments` turns into the
+	assignment at their first sign-in. Only an agent the registry lists for this lead may be
+	held for, so the caller cannot name anyone else.
 	"""
 	woreda, kebele = _lead_place(lead_id)
 	listed = registry_agents.list_agents(
@@ -1097,21 +1132,29 @@ def _hold_for_first_sign_in(lead_id: str, kind: str, agent_id: str, email: str):
 		search=agent_id if kind == registry_agents.DA else email,
 		page_length=20,
 	)
-	if not any(a["agent_id"] == agent_id for a in listed):
+	agent = next((a for a in listed if a["agent_id"] == agent_id), None)
+	if not agent:
 		frappe.throw(_("Agent '{0}' is not listed for this lead.").format(agent_id), frappe.DoesNotExistError)
 
-	frappe.db.delete("A2C Pending Lead Assignment", {"lead": lead_id})
-	frappe.get_doc(
+	frappe.db.set_value(
+		"A2C Lead",
+		lead_id,
 		{
-			"doctype": "A2C Pending Lead Assignment",
-			"lead": lead_id,
-			"kind": kind,
-			"agent_id": agent_id,
-			"agent_email": email if kind == registry_agents.BANK_AGENT else None,
-		}
-	).insert(ignore_permissions=True)
+			"assignee_kind": kind,
+			"assignee_ref": agent_id if kind == registry_agents.DA else (email or "").strip().lower(),
+			"assignee_name": agent["full_name"],
+		},
+	)
+	# The status moves with the hand-over, not with the agent's first sign-in.
+	lead_doc = frappe.get_doc("A2C Lead", lead_id)
+	if lead_doc.status in VERIFIED_STATUSES:
+		apply_status_transition(
+			lead_doc,
+			ASSIGNED_BANK_AGENT if kind == registry_agents.BANK_AGENT else ASSIGNED_DEVELOPMENT_AGENT,
+		)
+	_log_assignment(lead_id, agent["full_name"])
 	return success_response(
-		data={"lead_id": lead_id, "assigned_to": None, "pending": True},
+		data={"lead_id": lead_id, "assigned_to": None, "pending": True, "assignee_name": agent["full_name"]},
 		message="The agent has not signed in to A2C yet; the lead is theirs from their first sign-in.",
 	)
 
@@ -1122,25 +1165,23 @@ def apply_pending_assignments(user: str) -> None:
 	if not row:
 		return
 	emails = {e.strip().lower() for e in (row.email, row.oan_login_email) if e}
-	pending = []
+	held = []
 	if row.da_registry_id:
-		pending += frappe.get_all(
-			"A2C Pending Lead Assignment",
-			filters={"kind": "da", "agent_id": row.da_registry_id},
+		held += frappe.get_all(
+			"A2C Lead",
+			filters={"assignee_kind": "da", "assignee_ref": row.da_registry_id},
 			pluck="name",
 			ignore_permissions=True,
 		)
 	if emails:
-		pending += frappe.get_all(
-			"A2C Pending Lead Assignment",
-			filters={"kind": "bank_agent", "agent_email": ["in", list(emails)]},
+		held += frappe.get_all(
+			"A2C Lead",
+			filters={"assignee_kind": "bank_agent", "assignee_ref": ["in", list(emails)]},
 			pluck="name",
 			ignore_permissions=True,
 		)
-	for name in set(pending):
-		lead_id = frappe.db.get_value("A2C Pending Lead Assignment", name, "lead")
+	for lead_id in set(held):
 		_apply_assignment(lead_id, user, ignore_permissions=True)
-		frappe.delete_doc("A2C Pending Lead Assignment", name, ignore_permissions=True)
 
 
 @route("/v1/leads/<lead_id>/comments", methods=("POST",), summary="Add a comment to a lead")
@@ -1241,12 +1282,16 @@ def _get_lead_loan_application_audit(lead_id: str) -> list[dict]:
 	apps = frappe.get_list(
 		"A2C Loan Application",
 		filters={"lead_id": lead_id},
-		fields=["name", "bank", "status", "stage_label"],
+		fields=["name", "external_id", "bank", "status", "stage_label"],
 	)
 	if not apps:
 		return []
 
 	app_by_name = {a["name"]: a for a in apps}
+	distinct_app_ids = sorted({a["name"] for a in apps if a.get("name")})
+	distinct_external_ids = sorted({a["external_id"] for a in apps if a.get("external_id")})
+	has_mismatch = len(distinct_app_ids) > 1 or len(distinct_external_ids) > 1
+
 	events = frappe.get_list(
 		"A2C Loan Application Audit Event",
 		filters={"loan_application": ["in", list(app_by_name.keys())]},
@@ -1283,6 +1328,10 @@ def _get_lead_loan_application_audit(lead_id: str) -> list[dict]:
 		event["bank"] = bank_id
 		event["bank_code"] = bank_info.get("bank_code") or bank_id
 		event["bank_name"] = bank_info.get("bank_name") or bank_id
+		event["external_id"] = app_row.get("external_id")
+		event["application_id_mismatch"] = has_mismatch
+		event["lead_application_ids"] = distinct_app_ids
+		event["lead_external_ids"] = distinct_external_ids
 		event["application_status"] = app_row.get("stage_label") or app_row.get("status")
 		event["status_label"] = _extract_loan_audit_status(
 			event.get("event_type"), event.get("event_title"), event.get("event_description")
@@ -1370,8 +1419,14 @@ def schedule_visit(**kwargs):
 	frappe.has_permission("A2C Lead", "read", doc=lead_id, throw=True)
 	frappe.has_permission("A2C Visit Schedule", "create", throw=True)
 
-	if not frappe.db.exists("A2C Lead", lead_id):
+	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
+	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
+	if lead_status in terminal_lead_statuses():
+		frappe.throw(
+			_("Visit cannot be scheduled because the lead is already {0}.").format(_(lead_status)),
+			frappe.ValidationError,
+		)
 
 	schedule = frappe.new_doc("A2C Visit Schedule")
 	schedule.lead = lead_id
