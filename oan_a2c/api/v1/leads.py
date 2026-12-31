@@ -713,8 +713,8 @@ def get_lead_summary():
 	return success_response(
 		data={
 			"total": total_count,
-			"by_status": counts_by_status,
-			"tab_counts": {"all": total_count, "my": my_count, "unassigned": unassigned_count},
+			"status_counts": counts_by_status,
+			"tabs": {"all": total_count, "my": my_count, "unassigned": unassigned_count},
 		},
 		message="Lead summary retrieved successfully",
 	)
