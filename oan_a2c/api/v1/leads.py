@@ -672,9 +672,11 @@ def get_lead_summary():
 	Enforces JWT session validation and native role-based permissions (RBAC).
 	"""
 	# 1. Enforce Role-Based Access Control
-	frappe.has_permission("A2C Lead", "read", throw=True)
+	if "Helpdesk" not in frappe.get_roles() and "System Manager" not in frappe.get_roles():
+		frappe.throw("You are not allowed to view lead summary", frappe.PermissionError)
 
-	allowed_statuses = visible_lead_statuses()
+	terminal_statuses = ["Converted", "Closed", "Duplicate", "Rejected"]
+	allowed_statuses = [st for st in visible_lead_statuses() if st not in terminal_statuses]
 	counts_by_status = {st: 0 for st in allowed_statuses}
 	total_count = 0
 
