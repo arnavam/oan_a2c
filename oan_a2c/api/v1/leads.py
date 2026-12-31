@@ -738,7 +738,7 @@ def get_lead_metadata():
 		"sources": source_field.options.split("\n") if source_field else [],
 	}
 
-	return success_response(data=data, message="Lead metadata retrieved successfully")
+	return success_response(data={**data, "schema_version": 2}, message="Lead metadata retrieved successfully")
 
 
 @route(
