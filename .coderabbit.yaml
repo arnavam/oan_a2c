@@ -22,6 +22,8 @@ reviews:
     auto_approvals:
       enabled: false
     path_filters:
+      - "!.coderabbit.yaml"
+      - "!.coderabbit/**"
       - "!**/*.json.gz"
       - "!docs/image/**"
       - "!helm/oan-a2c-service/charts/**"
@@ -45,28 +47,28 @@ reviews:
     multi_repo_analysis:
       automatic_linking_mode: disabled
       linked_repositories:
-        - repository: Centre-for-Open-Societal-Systems/oan_a2c_ui
+        - repository: arnavam/OAN-Access-To-Credit-System
           instructions: >-
             Next.js UI that calls this service's /api/v1 endpoints. Flag API response or error
             code changes that the UI does not handle. The UI must not check role names; it
             gets user type from the login and permissions from the backend.
-        - repository: Centre-for-Open-Societal-Systems/oan_da_app_services
+        - repository: arnavam/oan_da_app_services
           instructions: >-
             DA Services backend. A2C syncs leads and visits with it (see
             oan_a2c/api/v1/da_services_client.py). Check request and response shapes match.
-        - repository: Centre-for-Open-Societal-Systems/consent-management
+        - repository: arnavam/consent-management
           instructions: >-
             Consent manager (OpenG2P consent-manager plus the OAN OTP consent flow). A2C calls
             it from oan_a2c/api/v1/consent. Check consent and OTP API contracts.
-        - repository: Centre-for-Open-Societal-Systems/oan_identitygovernance_service
+        - repository: arnavam/oan_identitygovernance_service
           instructions: >-
             OAN IAM. User types come from the IAM service id; never add a separate user_type
             field or column.
-        - repository: Centre-for-Open-Societal-Systems/oan_messaging_service
+        - repository: arnavam/oan_messaging_service
           instructions: >-
             SMS, email and Telegram messaging used by oan_a2c/oan_messaging. Check event and
             template contracts.
-        - repository: Centre-for-Open-Societal-Systems/oan-helm
+        - repository: arnavam/oan-helm
           instructions: >-
             Environment values and chart pins for dev, staging (QA) and UAT. New site settings,
             env keys or secrets in this service must have matching values in oan-helm. App CI
