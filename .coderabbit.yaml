@@ -1,0 +1,103 @@
+# CodeRabbit config for oan_a2c_service (test copy in arnavam/oan_a2c).
+# Schema: https://www.coderabbit.ai/integrations/schema.v3.json
+version: 3
+inheritance: true
+language: en-US
+
+reviews:
+  auto_review:
+    enabled: true
+    drafts: false
+    incremental_review: true
+    # The default branch is always reviewed; these are extra base branches (regex each).
+    base_branches:
+      - develop
+      - staging
+      - main
+      - coderabbit-test-base   # test only; remove after the trial
+
+  behavior:
+    profile: assertive
+    # Comment only. Humans approve and merge.
+    auto_approvals:
+      enabled: false
+    path_filters:
+      - "!**/*.json.gz"
+      - "!docs/image/**"
+      - "!helm/oan-a2c-service/charts/**"
+      - "!helm/oan-a2c-service/Chart.lock"
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - "**/AGENTS.md"
+        - "**/CLAUDE.md"
+        - "**/REVIEW.md"
+        - "docs/design_decisions.md"
+        - "docs/roles_and_permissions.md"
+        - "docs/merge-hygiene.md"
+    merge_risk_instructions: |
+      Higher risk: new or changed patches in oan_a2c/patches or patches.txt; DocType JSON changes
+      (fields, permissions, workflow); fixtures; roles and permission types; anything in
+      oan_a2c/api/auth.py, router.py or permissions.py; openapi/*.yaml and apisix/* (public API
+      and gateway routes); helm/ values and secrets templates; Jenkinsfile and CI workflows;
+      calls to other services (DA Services, consent manager, OpenG2P registries, messaging).
+      Lower risk: docs, Postman collections, tests only.
+    multi_repo_analysis:
+      automatic_linking_mode: disabled
+      linked_repositories:
+        - repository: Centre-for-Open-Societal-Systems/oan_a2c_ui
+          instructions: >-
+            Next.js UI that calls this service's /api/v1 endpoints. Flag API response or error
+            code changes that the UI does not handle. The UI must not check role names; it
+            gets user type from the login and permissions from the backend.
+        - repository: Centre-for-Open-Societal-Systems/oan_da_app_services
+          instructions: >-
+            DA Services backend. A2C syncs leads and visits with it (see
+            oan_a2c/api/v1/da_services_client.py). Check request and response shapes match.
+        - repository: Centre-for-Open-Societal-Systems/consent-management
+          instructions: >-
+            Consent manager (OpenG2P consent-manager plus the OAN OTP consent flow). A2C calls
+            it from oan_a2c/api/v1/consent. Check consent and OTP API contracts.
+        - repository: Centre-for-Open-Societal-Systems/oan_identitygovernance_service
+          instructions: >-
+            OAN IAM. User types come from the IAM service id; never add a separate user_type
+            field or column.
+        - repository: Centre-for-Open-Societal-Systems/oan_messaging_service
+          instructions: >-
+            SMS, email and Telegram messaging used by oan_a2c/oan_messaging. Check event and
+            template contracts.
+        - repository: Centre-for-Open-Societal-Systems/oan-helm
+          instructions: >-
+            Environment values and chart pins for dev, staging (QA) and UAT. New site settings,
+            env keys or secrets in this service must have matching values in oan-helm. App CI
+            must never pin an old oan-helm commit.
+    status:
+      progress_updates: true
+      fail_on_error: false
+
+  output:
+    chat:
+      # Public repo: only org members can chat with the bot and teach it learnings.
+      allow_non_org_members: false
+    metadata:
+      reviewers:
+        mode: "off"
+      labels:
+        mode: suggest
+
+  tools:
+    ruff:
+      enabled: true
+    semgrep:
+      enabled: true
+      config_file: .semgrep/rules.yml
+    gitleaks:
+      enabled: true
+    yamllint:
+      enabled: true
+    actionlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    markdownlint:
+      enabled: false
