@@ -16,10 +16,12 @@ is left out.
 """
 
 import json
+import uuid
 
 import frappe
 import requests
 from frappe import _
+from frappe.utils import now_datetime
 
 from oan_a2c.a2c_marketplace.permissions import get_user_bank
 from oan_a2c.a2c_marketplace.registry_location import location_fields
@@ -230,47 +232,93 @@ def _agent(kind, hit, email, region) -> dict:
 	}
 
 
-def _registry_match(user: str) -> tuple[dict | None, bool]:
-	"""Return `(search_hit, is_bank_staff)` for `user` in their own registry, or `(None, is_bank_staff)`.
+def _get_subject_record(base_url: str, register_id: str, record_id: str) -> dict:
+	"""Fetch the full record from the Participant Registry or DA registry."""
+	body = {
+		"request_header": {
+			"request_id": str(uuid.uuid4()),
+			"request_timestamp": now_datetime().isoformat(),
+			"sender_app_mnemonic": "a2c",
+			"sender_app_url": frappe.utils.get_url(),
+		},
+		"request_body": {
+			"request_payload": {
+				"subject_register_id": register_id,
+				"subject_record_id": record_id,
+			}
+		},
+	}
+	try:
+		response = requests.post(
+			f"{base_url}/register-data/get_subject_record",
+			json=body,
+			headers={"Authorization": f"Bearer {_service_token()}", **_csrf_headers()},
+			timeout=TIMEOUT,
+		)
+		response.raise_for_status()
+		data = response.json()
+	except (requests.exceptions.RequestException, ValueError) as e:
+		raise RuntimeError(f"Registry get_subject_record failed: {e!s}") from e
 
-	Bank staff are in the Participant Registry's Staff register, anyone else in the DA registry.
-	Either way their registry ID (DA-ID or Staff ID) is their login's `preferred_username`,
-	kept uppercased as `User.username`.
-	"""
+	header = data.get("response_header") or {}
+	if str(header.get("response_status", "")).upper() == "ERROR":
+		raise RuntimeError(
+			f"Registry get_subject_record error {header.get('response_error_code')}: "
+			f"{header.get('response_error_message')}"
+		)
+	payload = (data.get("response_body") or {}).get("response_payload")
+	if not isinstance(payload, dict) or not payload:
+		raise LookupError(f"Registry record {record_id} returned empty payload")
+	return payload
+
+
+def _registry_target(source: str) -> tuple[str, str]:
 	s = _settings()
-	is_bank_staff = bool(get_user_bank(user))
-	if is_bank_staff:
-		base_url, register_id = s.participant_registry_api_url, s.staff_register_id
-	else:
-		base_url, register_id = s.da_registry_api_url, s.da_register_id
-	registry_id = (frappe.db.get_value("User", user, "username") or "").upper()
+	if source == "staff":
+		return s.participant_registry_api_url, s.staff_register_id
+	if source == "da":
+		return s.da_registry_api_url, s.da_register_id
+	raise ValueError(f"Unknown registry source: {source}")
+
+
+def registry_profile(user: str, *, source: str, registry_id: str) -> dict:
+	"""Fetch personal fields strictly from `user`'s registry record.
+
+	Raises when the registry is unconfigured, unreachable, returns an error, or holds no
+	matching record so callers can log through oplog and decide how to handle failure.
+	"""
+	base_url, register_id = _registry_target(source)
+	registry_id = (registry_id or "").strip().upper()
 	if not (base_url and register_id and registry_id):
-		return None, is_bank_staff
+		raise LookupError(f"Registry '{source}' is not configured or user has no registry ID")
 	hits = _search(base_url, register_id, _service_token(), registry_id, {}, 0, 10)
 	# search_text also matches names and phones, so only this ID counts.
 	match = next((h for h in hits if _same(h.get("functional_record_id"), registry_id)), None)
-	return match, is_bank_staff
-
-
-def registry_profile(user: str, *, need_gender: bool = False) -> dict:
-	"""The phone, email and gender `user`'s own registry holds for them.
-
-	The Participant Registry's search omits `gender`, so when `need_gender` is true for a
-	bank staff member the full Staff record is read as well.
-	"""
-	match, is_bank_staff = _registry_match(user)
 	if not match:
-		return {}
-	gender = _display_value(match, "gender") or match.get("gender")
-	if not gender and need_gender and is_bank_staff and match.get("internal_record_id"):
-		from oan_a2c.a2c_marketplace.registry_staff import get_record
-
-		record = get_record(match["internal_record_id"])
-		gender = record.get("gender")
+		raise LookupError(f"No '{source}' registry record found for {registry_id}")
+	record_id = match.get("internal_record_id")
+	if not record_id:
+		raise LookupError(f"Registry hit for {registry_id} has no internal_record_id")
+	record = _get_subject_record(base_url, register_id, record_id)
+	full_name = (
+		str(record.get("record_name") or "").strip()
+		or " ".join(
+			str(record.get(k) or "").strip()
+			for k in ("first_name", "middle_name", "last_name")
+			if str(record.get(k) or "").strip()
+		)
+		or None
+	)
+	email = str(record.get("email") or "").strip() or None
+	gender = str(record.get("gender") or "").strip() or None
+	phone_number = str(record.get("mobile_number") or "").strip() or None
+	language = str(record.get("language") or record.get("language_code") or "").strip() or None
 	return {
-		"phone_number": _display_value(match, "mobile_number"),
-		"email": _email(match),
-		"gender": str(gender).strip() if gender else None,
+		"full_name": full_name,
+		"email": email,
+		"gender": gender,
+		"phone_number": phone_number,
+		"language": language,
 	}
 
 
@@ -281,7 +329,18 @@ def registry_mobile(user: str) -> str | None:
 	Either way their registry ID (DA-ID or Staff ID) is their login's `preferred_username`,
 	kept uppercased as `User.username`.
 	"""
-	return registry_profile(user, need_gender=False).get("phone_number")
+	s = _settings()
+	if get_user_bank(user):
+		base_url, register_id = s.participant_registry_api_url, s.staff_register_id
+	else:
+		base_url, register_id = s.da_registry_api_url, s.da_register_id
+	registry_id = (frappe.db.get_value("User", user, "username") or "").upper()
+	if not (base_url and register_id and registry_id):
+		return None
+	hits = _search(base_url, register_id, _service_token(), registry_id, {}, 0, 10)
+	# search_text also matches names and phones, so only this ID counts.
+	match = next((h for h in hits if _same(h.get("functional_record_id"), registry_id)), None)
+	return _display_value(match, "mobile_number") if match else None
 
 
 def user_for_agent(kind, agent_id, email) -> str | None:
