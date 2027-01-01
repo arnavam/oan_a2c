@@ -230,6 +230,50 @@ def _agent(kind, hit, email, region) -> dict:
 	}
 
 
+def _registry_match(user: str) -> tuple[dict | None, bool]:
+	"""Return `(search_hit, is_bank_staff)` for `user` in their own registry, or `(None, is_bank_staff)`.
+
+	Bank staff are in the Participant Registry's Staff register, anyone else in the DA registry.
+	Either way their registry ID (DA-ID or Staff ID) is their login's `preferred_username`,
+	kept uppercased as `User.username`.
+	"""
+	s = _settings()
+	is_bank_staff = bool(get_user_bank(user))
+	if is_bank_staff:
+		base_url, register_id = s.participant_registry_api_url, s.staff_register_id
+	else:
+		base_url, register_id = s.da_registry_api_url, s.da_register_id
+	registry_id = (frappe.db.get_value("User", user, "username") or "").upper()
+	if not (base_url and register_id and registry_id):
+		return None, is_bank_staff
+	hits = _search(base_url, register_id, _service_token(), registry_id, {}, 0, 10)
+	# search_text also matches names and phones, so only this ID counts.
+	match = next((h for h in hits if _same(h.get("functional_record_id"), registry_id)), None)
+	return match, is_bank_staff
+
+
+def registry_profile(user: str, *, need_gender: bool = False) -> dict:
+	"""The phone, email and gender `user`'s own registry holds for them.
+
+	The Participant Registry's search omits `gender`, so when `need_gender` is true for a
+	bank staff member the full Staff record is read as well.
+	"""
+	match, is_bank_staff = _registry_match(user)
+	if not match:
+		return {}
+	gender = _display_value(match, "gender") or match.get("gender")
+	if not gender and need_gender and is_bank_staff and match.get("internal_record_id"):
+		from oan_a2c.a2c_marketplace.registry_staff import get_record
+
+		record = get_record(match["internal_record_id"])
+		gender = record.get("gender")
+	return {
+		"phone_number": _display_value(match, "mobile_number"),
+		"email": _email(match),
+		"gender": str(gender).strip() if gender else None,
+	}
+
+
 def registry_mobile(user: str) -> str | None:
 	"""The mobile number `user`'s own registry holds for them, or None.
 
@@ -237,18 +281,7 @@ def registry_mobile(user: str) -> str | None:
 	Either way their registry ID (DA-ID or Staff ID) is their login's `preferred_username`,
 	kept uppercased as `User.username`.
 	"""
-	s = _settings()
-	if get_user_bank(user):
-		base_url, register_id = s.participant_registry_api_url, s.staff_register_id
-	else:
-		base_url, register_id = s.da_registry_api_url, s.da_register_id
-	registry_id = (frappe.db.get_value("User", user, "username") or "").upper()
-	if not (base_url and register_id and registry_id):
-		return None
-	hits = _search(base_url, register_id, _service_token(), registry_id, {}, 0, 10)
-	# search_text also matches names and phones, so only this ID counts.
-	match = next((h for h in hits if _same(h.get("functional_record_id"), registry_id)), None)
-	return _display_value(match, "mobile_number") if match else None
+	return registry_profile(user, need_gender=False).get("phone_number")
 
 
 def user_for_agent(kind, agent_id, email) -> str | None:

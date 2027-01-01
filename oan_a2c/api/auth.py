@@ -280,25 +280,25 @@ def user_by_email(email: str | None) -> str | None:
 	return frappe.db.exists("User", email) or frappe.db.get_value("User", {"oan_login_email": email}, "name")
 
 
-def _phone_number(user) -> str | None:
-	"""The number on the account, else the one the staff member's registry holds.
+def _registry_profile_fallback(user, *, need_gender: bool = False) -> dict:
+	"""The phone, email and gender the staff member's registry holds, or {}.
 
-	A staff sign-in often carries no `phone_number` claim, while the Participant Registry
-	or DA registry has the number.
+	A staff sign-in often carries no `phone_number` or `gender` claim, and
+	`User.oan_login_email` is skipped when another account already holds that
+	unique email. The Participant Registry or DA registry holds the real values.
 	"""
-	from oan_a2c.a2c_marketplace.registry_agents import registry_mobile
+	from oan_a2c.a2c_marketplace.registry_agents import registry_profile
 
-	number = user.mobile_no or user.phone
 	# Only staff read leads; a farmer is in neither registry.
-	if number or not frappe.has_permission("A2C Lead", "read"):
-		return number
+	if not frappe.has_permission("A2C Lead", "read"):
+		return {}
 	try:
-		return registry_mobile(user.name)
+		return registry_profile(user.name, need_gender=need_gender) or {}
 	except Exception:
 		# The profile still opens when the registry is down or not configured.
 		frappe.clear_last_message()
-		frappe.log_error(frappe.get_traceback(), "Profile: registry phone lookup", defer_insert=True)
-		return None
+		frappe.log_error(frappe.get_traceback(), "Profile: registry lookup", defer_insert=True)
+		return {}
 
 
 @me_route("/profile", methods=("GET",), summary="Get user profile", tier="authenticated-core")
@@ -328,6 +328,20 @@ def get_user_profile():
 	# `<hash>@id.openagrinet.internal` id, which the UI showed as the email (A2C-598).
 	employee_id = getattr(user, "employee_id", None) or getattr(user, "employee", None) or account_email(user)
 
+	email_address = account_email(user)
+	gender = getattr(user, "gender", None)
+	phone_number = user.mobile_no or user.phone
+	if not (email_address and gender and phone_number):
+		fallback = _registry_profile_fallback(user, need_gender=not gender)
+		if not email_address:
+			reg_email = (fallback.get("email") or "").strip().lower()
+			if reg_email and not reg_email.endswith(_SYNTHETIC_USER_DOMAINS):
+				email_address = reg_email
+		if not gender:
+			gender = fallback.get("gender") or None
+		if not phone_number:
+			phone_number = fallback.get("phone_number") or None
+
 	member_since = ""
 	if getattr(user, "creation", None):
 		try:
@@ -341,9 +355,9 @@ def get_user_profile():
 				"user_image": getattr(user, "user_image", None),
 				"full_name": user.full_name,
 				# The address the user signed up with, not the synthetic account id (A2C-596).
-				"email_address": account_email(user),
-				"gender": getattr(user, "gender", None),
-				"phone_number": _phone_number(user),
+				"email_address": email_address,
+				"gender": gender,
+				"phone_number": phone_number,
 				"language": _language_display_name(getattr(user, "language", None)),
 			},
 			"account_information": {
