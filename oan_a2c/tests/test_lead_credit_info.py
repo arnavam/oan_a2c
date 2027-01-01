@@ -436,7 +436,7 @@ class TestLeadCreditInfo(unittest.TestCase):
 
 		self.assertEqual(res["status"], "success", res)
 
-	def test_16_update_allowed_while_application_not_terminal(self):
+	def test_16_update_rejected_when_application_in_review_or_disbursed(self):
 		credit_id = self._add(loan_amount=50000)
 		app = frappe.new_doc("A2C Loan Application")
 		app.name = f"TEST-A2C561-{frappe.generate_hash(length=6)}"
@@ -445,9 +445,10 @@ class TestLeadCreditInfo(unittest.TestCase):
 		try:
 			frappe.db.set_value("A2C Lead", self.lead_id, "status", "Loan In Review", update_modified=False)
 			res = self._update(credit_id, loan_amount=80000)
-			self.assertEqual(res["status"], "success", res)
+			self.assertEqual(res["status"], "error", res)
+			self.assertIn("Loan In Review", res["message"])
 			self.assertEqual(
-				float(frappe.db.get_value("A2C Credit Information", credit_id, "loan_amount")), 80000.0
+				float(frappe.db.get_value("A2C Credit Information", credit_id, "loan_amount")), 50000.0
 			)
 
 			frappe.db.set_value("A2C Lead", self.lead_id, "status", "Loan Disbursed", update_modified=False)
@@ -455,7 +456,7 @@ class TestLeadCreditInfo(unittest.TestCase):
 			self.assertEqual(res_disbursed["status"], "error")
 			self.assertIn("Loan Disbursed", res_disbursed["message"])
 			self.assertEqual(
-				float(frappe.db.get_value("A2C Credit Information", credit_id, "loan_amount")), 80000.0
+				float(frappe.db.get_value("A2C Credit Information", credit_id, "loan_amount")), 50000.0
 			)
 		finally:
 			frappe.db.delete("A2C Loan Application", {"name": app.name})

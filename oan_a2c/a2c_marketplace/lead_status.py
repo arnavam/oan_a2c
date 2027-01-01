@@ -16,6 +16,8 @@ The funnel states are constants; the loan states are read from the loan workflow
 are functions.
 """
 
+import frappe
+
 from oan_a2c.a2c_marketplace.loan_workflow import pipeline_states, terminal_states
 
 ACTIVE = "Active"
@@ -71,3 +73,55 @@ def terminal_lead_statuses() -> tuple[str, ...]:
 def consent_locked_statuses() -> tuple[str, ...]:
 	"""Deprecated alias kept for backwards compatibility; use terminal_lead_statuses()."""
 	return terminal_lead_statuses()
+
+
+def has_bank_loan_application(lead_id: str) -> bool:
+	"""True when a non-cancelled A2C Loan Application for this lead carries a bank external_id."""
+	if not lead_id:
+		return False
+	app = frappe.qb.DocType("A2C Loan Application")
+	# bank-scope-exempt: checks whether any bank has reported an update for this lead
+	rows = (
+		frappe.qb.from_(app)
+		.select(app.name)
+		.where(app.lead_id == lead_id)
+		.where(app.docstatus != 2)
+		.where(app.external_id.isnotnull())
+		.where(app.external_id != "")
+		.limit(1)
+		.run(pluck=True)
+	)
+	return bool(rows)
+
+
+def leads_with_bank_applications(lead_ids: list[str]) -> set[str]:
+	"""Batch variant of has_bank_loan_application() for list responses."""
+	if not lead_ids:
+		return set()
+	app = frappe.qb.DocType("A2C Loan Application")
+	# bank-scope-exempt: checks whether any bank has reported an update for these leads
+	rows = (
+		frappe.qb.from_(app)
+		.select(app.lead_id)
+		.distinct()
+		.where(app.lead_id.isin(lead_ids))
+		.where(app.docstatus != 2)
+		.where(app.external_id.isnotnull())
+		.where(app.external_id != "")
+		.run(pluck=True)
+	)
+	return set(rows)
+
+
+def credit_info_locked(lead_id: str, lead_status: str | None = None) -> bool:
+	"""True once credit information for `lead_id` may no longer be added or edited.
+
+	Locked when the lead status is in locked_statuses() or when a non-cancelled
+	A2C Loan Application for the lead carries a non-empty bank external_id.
+	An A2C-created draft with no bank external_id does not lock it.
+	"""
+	if lead_status is None:
+		lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
+	if lead_status in locked_statuses():
+		return True
+	return has_bank_loan_application(lead_id)

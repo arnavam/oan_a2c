@@ -27,7 +27,7 @@ from oan_a2c.a2c_marketplace.farmer_identity import (
 	redact_fayda_ids,
 )
 from oan_a2c.a2c_marketplace.lead_label import assigned_status_label
-from oan_a2c.a2c_marketplace.lead_status import DUPLICATE, terminal_lead_statuses
+from oan_a2c.a2c_marketplace.lead_status import DUPLICATE, credit_info_locked, terminal_lead_statuses
 from oan_a2c.a2c_marketplace.lead_workflow import (
 	can_mark_duplicate_lead,
 	can_reject_lead,
@@ -494,6 +494,7 @@ def get_basic_profile(lead_id: str | None = None, include_consent_data: bool | N
 		place = profile.as_dict() if profile else consented
 		data["status_label"] = assigned_status_label(lead_doc, place.get("woreda"), place.get("kebele"))
 		data["is_terminal"] = lead_doc.status in terminal_lead_statuses()
+		data["credit_info_locked"] = credit_info_locked(lead_id, lead_doc.status)
 		if lead_doc.status == DUPLICATE:
 			persisted_dup = lead_doc.duplicate_of or None
 			if persisted_dup and persisted_dup in visible_lead_ids([persisted_dup]):
