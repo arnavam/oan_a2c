@@ -39,7 +39,10 @@ from oan_a2c.a2c_marketplace.lead_status import (
 	DUPLICATE,
 	REJECTED,
 	VERIFIED_STATUSES,
+	credit_info_locked,
 	lead_statuses,
+	leads_with_bank_applications,
+	locked_statuses,
 	terminal_lead_statuses,
 )
 from oan_a2c.a2c_marketplace.lead_workflow import (
@@ -456,6 +459,9 @@ def get_leads(**kwargs):
 
 	# Fetch linked loan_type and loan_amount from Credit Information for each lead in a single query (resolving N+1 query issue)
 	terminal = set(terminal_lead_statuses())
+	locked = set(locked_statuses())
+	unlocked_lead_names = [lead["name"] for lead in leads if lead.get("status") not in locked]
+	bank_app_leads = leads_with_bank_applications(unlocked_lead_names) if unlocked_lead_names else set()
 	candidate_dups = [
 		lead.get("duplicate_of")
 		for lead in leads
@@ -472,6 +478,7 @@ def get_leads(**kwargs):
 	reject_cache: dict[tuple[str | None, str | None], bool] = {}
 	for lead in leads:
 		lead["is_terminal"] = lead.get("status") in terminal
+		lead["credit_info_locked"] = lead.get("status") in locked or lead["name"] in bank_app_leads
 		dup_id = lead.get("duplicate_of")
 		if dup_id and dup_id in readable_dups:
 			if lead.get("status") != DUPLICATE:
@@ -762,8 +769,8 @@ def add_lead_credit_info(**kwargs):
 	Creates the lead's A2C Credit Information record.
 
 	A lead has exactly one credit entry (A2C-561): a second add is refused (edit the
-	existing one with update_lead_credit_info), and so is an add once the lead is
-	rejected or on a loan application.
+	existing one with update_lead_credit_info), and so is an add once the lead is in
+	locked_statuses() or has a non-cancelled loan application with a bank external_id.
 
 	Security & Validation:
 	  - Enforces JWT session validation.
@@ -786,9 +793,16 @@ def add_lead_credit_info(**kwargs):
 	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
 	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
-	if lead_status in terminal_lead_statuses():
+	if credit_info_locked(lead_id, lead_status):
+		if lead_status in locked_statuses():
+			frappe.throw(
+				_("Credit information cannot be added because the lead is already {0}.").format(
+					_(lead_status)
+				),
+				frappe.ValidationError,
+			)
 		frappe.throw(
-			_("Credit information cannot be added because the lead is already {0}.").format(_(lead_status)),
+			_("Credit information cannot be added because the bank has already updated this lead."),
 			frappe.ValidationError,
 		)
 
@@ -872,8 +886,8 @@ def update_lead_credit_info(**kwargs):
 
 	Only the supplied fields change. Changing the loan product re-derives the loan type
 	unless one is given. The controller checks the product and the amount again, and
-	refuses the edit once a loan application exists for the lead or the lead is
-	Processed / Granted / Rejected.
+	refuses the edit once the lead is in locked_statuses() or has a non-cancelled loan
+	application with a bank external_id.
 	"""
 	lead_id = kwargs.get("lead_id")
 	credit_info_id = kwargs.get("credit_info_id")
@@ -884,9 +898,16 @@ def update_lead_credit_info(**kwargs):
 	lead_status = frappe.db.get_value("A2C Lead", lead_id, "status")
 	if not lead_status:
 		frappe.throw(_("A2C Lead {0} not found").format(lead_id), frappe.DoesNotExistError)
-	if lead_status in terminal_lead_statuses():
+	if credit_info_locked(lead_id, lead_status):
+		if lead_status in locked_statuses():
+			frappe.throw(
+				_("Credit information cannot be edited because the lead is already {0}.").format(
+					_(lead_status)
+				),
+				frappe.ValidationError,
+			)
 		frappe.throw(
-			_("Credit information cannot be edited because the lead is already {0}.").format(_(lead_status)),
+			_("Credit information cannot be edited because the bank has already updated this lead."),
 			frappe.ValidationError,
 		)
 	if frappe.db.get_value("A2C Credit Information", credit_info_id, "lead") != lead_id:

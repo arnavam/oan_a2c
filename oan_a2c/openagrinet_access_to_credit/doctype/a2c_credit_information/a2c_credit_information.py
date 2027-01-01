@@ -2,16 +2,19 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
-from oan_a2c.a2c_marketplace.lead_status import terminal_lead_statuses
+from oan_a2c.a2c_marketplace.lead_status import credit_info_locked, locked_statuses
 
 
 class A2CCreditInformation(Document):
 	"""A lead's credit request: exactly one per lead (A2C-561).
 
-	It can be added, and edited, until the lead is rejected or its loan application
-	reaches a terminal state (Loan Disbursed or Loan Rejected). Verification does not
-	wait for it: a lead verifies once its consent data is fetched. There is no delete
-	path for users; the row goes only with its lead (A2CLead._remove_lead_owned_records).
+	It can be added, and edited, until the bank sends an update for the lead: either the
+	lead enters locked_statuses() (Rejected, Duplicate, or any Loan <state> from the loan
+	workflow) or a non-cancelled A2C Loan Application for the lead carries a bank
+	external_id. An A2C-created draft with no bank external_id does not lock it.
+	Verification does not wait for it: a lead verifies once its consent data is fetched.
+	There is no delete path for users; the row goes only with its lead
+	(A2CLead._remove_lead_owned_records).
 
 	All checks live here, so the API endpoints only set fields and insert/save. The
 	lead rules run first, so a second add reports the duplicate, not a product error.
@@ -38,11 +41,16 @@ class A2CCreditInformation(Document):
 		# Lock the lead row so two concurrent adds for the same lead are serialised and
 		# the second one sees the first instead of both passing the existence check.
 		lead_status = frappe.db.get_value("A2C Lead", self.lead, "status", for_update=True)
-		if lead_status in terminal_lead_statuses():
+		if credit_info_locked(self.lead, lead_status):
+			if lead_status in locked_statuses():
+				frappe.throw(
+					_("Credit information cannot be added because the lead is already {0}.").format(
+						_(lead_status)
+					),
+					frappe.ValidationError,
+				)
 			frappe.throw(
-				_("Credit information cannot be added because the lead is already {0}.").format(
-					_(lead_status)
-				),
+				_("Credit information cannot be added because the bank has already updated this lead."),
 				frappe.ValidationError,
 			)
 		if frappe.db.exists("A2C Credit Information", {"lead": self.lead}):
@@ -54,10 +62,15 @@ class A2CCreditInformation(Document):
 	def _enforce_editable(self):
 		if self.has_value_changed("lead"):
 			frappe.throw(_("Credit information cannot be moved to another lead."), frappe.ValidationError)
-		lead_status = frappe.db.get_value("A2C Lead", self.lead, "status")
-		if lead_status in terminal_lead_statuses():
+		lead_status = frappe.db.get_value("A2C Lead", self.lead, "status", for_update=True)
+		if credit_info_locked(self.lead, lead_status):
+			if lead_status in locked_statuses():
+				frappe.throw(
+					_("Credit information cannot be edited because the lead is {0}.").format(_(lead_status)),
+					frappe.ValidationError,
+				)
 			frappe.throw(
-				_("Credit information cannot be edited because the lead is {0}.").format(_(lead_status)),
+				_("Credit information cannot be edited because the bank has already updated this lead."),
 				frappe.ValidationError,
 			)
 
